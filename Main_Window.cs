@@ -757,7 +757,7 @@ namespace WindowsUpdatePause
 
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.2.0";
+        public static string Version = "Release 1.0.3.0";
         //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
         private bool setButtonPressed = false;
         //输入框的提示气泡
@@ -811,7 +811,25 @@ namespace WindowsUpdatePause
 
         private void inputNumber_Days_ValueChanged(object sender, AntdUI.DecimalEventArgs e)
         {
-            label_Display.BackColor = GetDisplayColor(inputNumber_Days.Value);
+            //【新增】输入框里的数字一变，上面的提示条就跟着预览“将会暂停到哪天”
+            PreviewDisplay(inputNumber_Days.Value);
+        }
+
+        //预览：根据输入的天数，显示按“现在”计算出来的暂停结束日期
+        private void PreviewDisplay(decimal days)
+        {
+            int target = (int)decimal.Round(days, 0);
+
+            if (target <= 0)
+            {
+                label_Display.Text = "点击后恢复更新";
+                label_Display.BackColor = Color.FromArgb(46, 160, 67);
+                return;
+            }
+
+            DateTime endLocal = DateTime.Now.AddDays(target);
+            label_Display.Text = string.Format("将暂停至 {0:yyyy-MM-dd}", endLocal);
+            label_Display.BackColor = GetDisplayColor(target);
         }
 
         //根据天数计算显示条颜色（0天为绿色，天数越大越偏红）

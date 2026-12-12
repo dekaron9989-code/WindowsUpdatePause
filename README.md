@@ -11,6 +11,18 @@
 
 ## 更新记录
 
+### Release 1.0.3.0
+输入框里的天数一改动，上方提示条实时预览“将暂停至 yyyy-MM-dd”（按当前时间往后推算），填 0 显示“点击后恢复更新”，不用先写入注册表就能看到结果。
+
+### Release 1.0.2.0
+“一键修改”现在会真正暂停 Windows 更新，而不只是修改暂停上限：
+
+1. 写入 `FlightSettingsMaxPauseDays`（REG_DWORD），抬高设置界面允许的暂停上限。
+2. 写入暂停开始时间（REG_SZ，UTC）：`PauseUpdatesStartTime`、`PauseFeatureUpdatesStartTime`、`PauseQualityUpdatesStartTime`。
+3. 写入暂停结束/过期时间（REG_SZ，UTC）：`PauseUpdatesExpiryTime`、`PauseFeatureUpdatesEndTime`、`PauseQualityUpdatesEndTime`。
+4. 天数为 **0** 时视为恢复更新：删除上述六个时间戳，清除暂停标记。
+5. 主界面改为显示真实的暂停状态（如“已暂停至 2028-06-19”），写入后回读校验。
+
 ### Release 1.0.1.0
 修复 Windows 11 下修改注册表失败、以及写入后 Windows 更新不生效的问题：
 
