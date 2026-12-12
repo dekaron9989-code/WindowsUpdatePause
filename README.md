@@ -5,3 +5,20 @@
 修改`计算机\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings`目录下的`FlightSettingsMaxPauseDays`文件
 ## 运行库
 此程序使用[.NET Framework 4.8](https://dotnet.microsoft.com/zh-cn/download/dotnet-framework/net48)编写；UI部分使用[AntdUI](https://gitee.com/antdui/AntdUI)库开发
+
+## 运行说明
+程序需要管理员权限（已在应用清单 `app.manifest` 中声明），启动时会自动弹出 UAC 提权，请选择“是”。
+
+## 更新记录
+
+### Release 1.0.1.0
+修复 Windows 11 下修改注册表失败、以及写入后 Windows 更新不生效的问题：
+
+1. **写到了错误的注册表视图**：AnyCPU + Prefer32Bit 的应用默认访问 `WOW6432Node`，而 Windows 更新读取的是 64 位视图。现在统一通过 `RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)` 读写。
+2. **缺少管理员权限**：新增 `app.manifest` 声明 `requireAdministrator`，避免写入 HKLM 时抛 `UnauthorizedAccessException`。
+3. **权限不足时直接崩溃**：`WriteRegistryValue` 不再向上抛异常，界面提示“写入失败”而不是闪退。
+4. **写入后不校验**：写完后立即回读 64 位视图中的值并比对，只有真正生效才提示“写入成功”。
+5. **启动读取失败就中断**：注册表项不存在或值类型异常时不再抛 `int.Parse` 异常，界面给出友好提示。
+6. **窗口标题错误**：标题由设计器默认的 `Main_Window` 改为“Windows更新暂停器”。
+7. **点穿误写**：窗口刚弹出时落在按钮上的鼠标抬起事件不再触发写入。
+8. **未处理异常兜底**：新增全局异常处理，异常时弹窗提示并写入 Log.log。
