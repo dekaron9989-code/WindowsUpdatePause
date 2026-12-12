@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -74,7 +75,7 @@ namespace WindowsUpdatePause
                 }
             }
 
-            throw new KeyNotFoundException($"键 {key} 未找到");
+            throw new KeyNotFoundException(string.Format("键 {0} 未找到", key));
         }
 
         //HTTP读取文件
@@ -131,7 +132,7 @@ namespace WindowsUpdatePause
             {
                 // 从Content-Type头获取编码
                 var contentType = response.Content.Headers.ContentType;
-                if (contentType?.CharSet != null)
+                if (contentType != null && contentType.CharSet != null)
                 {
                     return Encoding.GetEncoding(contentType.CharSet);
                 }
@@ -156,21 +157,27 @@ namespace WindowsUpdatePause
         //写日志
         public static void Log(string level, string message)
         {
-            // 获取当前时间并格式化
-            string timestamp = DateTime.Now.ToString("HH:mm:ss");
-
-            // 构造完整日志条目
-            string logContent = $"[{timestamp}][{level}]: {message}";
-
-            // 拼接完整文件路径
-            string logPath = Path.Combine(Application.StartupPath, "Log.log");
-
-            // 使用追加模式写入文件
-            using (StreamWriter sw = new StreamWriter(logPath, true))
+            try
             {
-                sw.WriteLine(logContent);
-            }
+                // 获取当前时间并格式化
+                string timestamp = DateTime.Now.ToString("HH:mm:ss");
 
+                // 构造完整日志条目
+                string logContent = "[" + timestamp + "][" + level + "]: " + message;
+
+                // 拼接完整文件路径
+                string logPath = Path.Combine(Application.StartupPath, "Log.log");
+
+                // 使用追加模式写入文件
+                using (StreamWriter sw = new StreamWriter(logPath, true))
+                {
+                    sw.WriteLine(logContent);
+                }
+            }
+            catch
+            {
+                // 日志写入失败时不影响主流程
+            }
         }
 
         //文件写一行
@@ -228,7 +235,10 @@ namespace WindowsUpdatePause
             }
             finally
             {
-                request?.Abort(); // 确保释放网络资源
+                if (request != null)
+                {
+                    request.Abort(); // 确保释放网络资源
+                }
             }
         }
 
@@ -260,12 +270,12 @@ namespace WindowsUpdatePause
                     string result = string.IsNullOrEmpty(output) ? "" : output;
                     string errorResult = string.IsNullOrEmpty(error) ? "" : "\n[Error]\n" + error;
 
-                    return $"{result}{errorResult} (ExitCode: {process.ExitCode})";
+                    return string.Format("{0}{1} (ExitCode: {2})", result, errorResult, process.ExitCode);
                 }
             }
             catch (Exception ex)
             {
-                return $"执行命令时发生异常：{ex.Message}";
+                return "执行命令时发生异常：" + ex.Message;
             }
         }
 
@@ -284,11 +294,15 @@ namespace WindowsUpdatePause
                 // 检查内容是否包含目标文本
                 return fileContent.Contains(searchText);
             }
-            catch (Exception ex) when (ex is FileNotFoundException ||
-                                      ex is IOException ||
-                                      ex is UnauthorizedAccessException)
+            catch (Exception ex)
             {
                 // 处理常见文件异常：文件不存在、无法访问或IO错误
+                if (ex is FileNotFoundException ||
+                    ex is IOException ||
+                    ex is UnauthorizedAccessException)
+                {
+                    return false;
+                }
                 return false;
             }
         }
@@ -352,7 +366,7 @@ namespace WindowsUpdatePause
 
             // 写入所有配置项
             File.WriteAllLines(filePath,
-                config.Select(kvp => $"{kvp.Key}={kvp.Value}"),
+                config.Select(kvp => kvp.Key + "=" + kvp.Value),
                 Encoding.UTF8);
         }
 
@@ -373,6 +387,39 @@ namespace WindowsUpdatePause
             return null;
         }
 
+        //=========================================注册表操作=========================================
+        //Windows更新“暂停天数”设置所在的注册表路径（HKLM）
+        public const string UpdateSettingsKeyPath = @"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
+        //暂停天数上限的键名
+        public const string MaxPauseDaysValueName = "FlightSettingsMaxPauseDays";
+
+        //打开64位视图的HKEY_LOCAL_MACHINE
+        //【问题1修复】AnyCPU + Prefer32Bit 的进程默认访问的是 WOW6432Node，
+        //而Windows更新读取的是64位视图，必须显式指定 RegistryView.Registry64。
+        public static RegistryKey OpenLocalMachine64()
+        {
+            RegistryView view = Environment.Is64BitOperatingSystem
+                ? RegistryView.Registry64
+                : RegistryView.Default;
+            return RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+        }
+
+        //判断当前进程是否以管理员身份运行
+        public static bool IsAdministrator()
+        {
+            try
+            {
+                WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                if (identity == null) return false;
+                WindowsPrincipal principal = new WindowsPrincipal(identity);
+                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         //写注册表项
         //rootKey常用常量
         //Registry.CurrentUser (HKEY_CURRENT_USER)
@@ -390,12 +437,13 @@ namespace WindowsUpdatePause
             try
             {
                 if (rootKey == null)
-                    throw new ArgumentNullException(nameof(rootKey));
+                    throw new ArgumentNullException("rootKey");
 
                 if (string.IsNullOrEmpty(subKeyPath))
-                    throw new ArgumentException("子项路径不能为空", nameof(subKeyPath));
+                    throw new ArgumentException("子项路径不能为空", "subKeyPath");
 
-                using (RegistryKey subKey = rootKey.CreateSubKey(subKeyPath))
+                //【问题2修复】以可写权限打开子项；失败时返回 false 而不是抛异常导致程序崩溃
+                using (RegistryKey subKey = rootKey.CreateSubKey(subKeyPath, RegistryKeyPermissionCheck.ReadWriteSubTree))
                 {
                     if (subKey == null) return false;
 
@@ -405,13 +453,13 @@ namespace WindowsUpdatePause
             }
             catch (UnauthorizedAccessException)
             {
-                // 权限不足，可能需要以管理员身份运行
-                throw;
+                // 权限不足（没有以管理员身份运行）
+                Log("ERROR", "写入注册表被拒绝：权限不足，请以管理员身份运行程序");
+                return false;
             }
             catch (Exception ex)
             {
-                // 记录异常或处理其他错误
-                Console.WriteLine($"写入注册表失败: {ex.Message}");
+                Log("ERROR", "写入注册表失败：" + ex.Message);
                 return false;
             }
         }
@@ -422,10 +470,10 @@ namespace WindowsUpdatePause
             try
             {
                 if (rootKey == null)
-                    throw new ArgumentNullException(nameof(rootKey));
+                    throw new ArgumentNullException("rootKey");
 
                 if (string.IsNullOrEmpty(subKeyPath))
-                    throw new ArgumentException("子项路径不能为空", nameof(subKeyPath));
+                    throw new ArgumentException("子项路径不能为空", "subKeyPath");
 
                 using (RegistryKey subKey = rootKey.OpenSubKey(subKeyPath, false))
                 {
@@ -438,26 +486,113 @@ namespace WindowsUpdatePause
             }
             catch (UnauthorizedAccessException)
             {
-                // 权限不足，可能需要管理员权限
-                throw;
+                // 读取一般不需要写权限，但被安全策略限制时仍可能抛异常
+                Log("ERROR", "读取注册表被拒绝：权限不足");
+                return defaultValue;
             }
             catch (Exception ex)
             {
-                // 记录异常或处理其他错误
-                Console.WriteLine($"读取注册表失败: {ex.Message}");
+                Log("ERROR", "读取注册表失败：" + ex.Message);
                 return defaultValue;
             }
         }
+
+        //读取“暂停天数上限”（64位视图），不存在返回 null
+        public static int? ReadMaxPauseDays()
+        {
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                object value = ReadRegistryValue(baseKey, UpdateSettingsKeyPath, MaxPauseDaysValueName, null);
+                if (value == null) return null;
+
+                //注册表值可能是 int / long / string，统一做容错转换
+                if (value is int) return (int)value;
+                if (value is long) return (int)(long)value;
+
+                int result;
+                if (int.TryParse(Convert.ToString(value), out result)) return result;
+                return null;
+            }
+        }
+
+        //写入“暂停天数上限”（64位视图），写入后回读校验
+        public static bool TryWriteMaxPauseDays(decimal days, out string errorMessage)
+        {
+            errorMessage = null;
+
+            if (days < 0)
+            {
+                errorMessage = "暂停天数不能为负数";
+                return false;
+            }
+
+            if (days > 3650)
+            {
+                errorMessage = "暂停天数过大，请设置为 0 ~ 3650 之间的值";
+                return false;
+            }
+
+            int target = (int)decimal.Round(days, 0);
+
+            try
+            {
+                using (RegistryKey baseKey = OpenLocalMachine64())
+                {
+                    bool ok = WriteRegistryValue(
+                        baseKey,
+                        UpdateSettingsKeyPath,
+                        MaxPauseDaysValueName,
+                        target,
+                        RegistryValueKind.DWord);
+
+                    if (!ok)
+                    {
+                        errorMessage = "写入注册表失败，请确认已以管理员身份运行程序";
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "写入注册表异常：" + ex.Message;
+                return false;
+            }
+
+            //回读校验：确认Windows更新实际读取的64位视图中的值已经改变
+            int? check = ReadMaxPauseDays();
+            if (check == null || check.Value != target)
+            {
+                errorMessage = "写入后回读校验失败（当前值：" +
+                    (check.HasValue ? check.Value.ToString() : "空") + "）";
+                return false;
+            }
+
+            return true;
+        }
+
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.0.0";
+        public static string Version = "Release 1.0.1.0";
+        //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
+        private bool setButtonPressed = false;
         //构造========================================================================================
         public Main_Window()
         {
             InitializeComponent();
 
             //标题
-            pageHeader.Text = $"{Title} {Version}";
+            pageHeader.Text = Title + " " + Version;
+            //【修复】窗口标题原来一直是设计器默认的 "Main_Window"
+            this.Text = Title;
+
+            //【修复】记录按钮是否被真实按下，配合 button_Set_Click 过滤“点穿”
+            this.button_Set.MouseDown += delegate { setButtonPressed = true; };
+            this.button_Set.KeyDown += delegate { setButtonPressed = true; };
+
+            //输入框允许的取值区间（AntdUI 默认不限制，这里给出合理上限）
+            inputNumber_Days.Minimum = 0;
+            inputNumber_Days.Maximum = 3650;
+            inputNumber_Days.DecimalPlaces = 0;
         }
         //事件========================================================================================
         private void button_About_Click(object sender, EventArgs e)
@@ -476,7 +611,7 @@ namespace WindowsUpdatePause
             AntdUI.Modal.open(new AntdUI.Modal.Config(this, "Title", "Content")
             {
                 Title = "最终用户协议(EULA)",
-                Content = "=====[WindowsUpdatePause] 最终用户许可协议(EULA)=====\r\n欢迎使用本软件！本软件由HuaZi-华子(以下简称“开发者”）独立开发，未隶属于任何组织和公司。请仔细阅读本最终用户许可协议（以下简称“本协议”），在使用本软件之前，您应充分理解并同意本协议的所有条款。若您使用本软件，即表示您已接受本协议的约束。\r\n\r\n 一、授权许可\r\n1. 开发者授予用户一项非排他性、不可转让、有限的许可，允许用户在符合本协议条款的前提下，在个人设备上安装、使用本软件。\r\n2. 用户仅可将软件用于个人非商业用途。不可将软件用于商业目的。\r\n\r\n 三、软件使用限制\r\n1. 用户不得对软件进行反向工程、反编译、拆卸或以其他方式试图获取软件的源代码，除非适用法律明确允许且无法通过其他合法手段实现特定目的。\r\n2. 用户不得对软件进行修改、改编、翻译，不得创作软件的衍生作品，不得删除、隐匿软件中的任何版权声明或其他权利声明。\r\n3. 用户不得将软件出租、租赁、出借、分发或以其他方式转让给任何第三方，不得将软件用于分时共享服务或其他类似的商业服务模式。\r\n4. 用户不得利用软件从事任何违法、侵权或损害开发者合法权益的活动，包括但不限于传播恶意软件、侵犯知识产权、进行网络攻击等。\r\n\r\n 四、知识产权\r\n1. 软件及其所有组成部分的知识产权，包括但不限于版权、专利权、商标权等，均归开发者所有。本协议仅授予用户软件的使用许可，未转让任何知识产权。\r\n2. 用户承认软件中包含的开发者的知识产权，并同意在使用软件过程中遵守相关法律法规，尊重开发者的知识产权。\r\n\r\n 五、责任限制与免责声明\r\n1. 软件按“现状”提供，开发者不提供任何形式的明示或默示的保证，包括但不限于适销性、特定用途适用性、非侵权性的保证。软件可能存在缺陷、错误或故障，使用软件的风险由用户自行承担。\r\n2. 在任何情况下，开发者对因使用软件或无法使用软件而导致的任何直接、间接、偶然、特殊、示范或后果性的损害（包括但不限于数据丢失、业务中断、利润损失等）不承担责任，即使开发者已被告知可能发生此类损害。\r\n3. 若因软件使用导致用户对第三方承担任何责任，用户应自行承担全部责任，并使开发者免受任何损失和索赔。\r\n\r\n 六、协议的变更与终止\r\n1. 开发者有权随时修改本协议的条款。修改后的协议将在软件中或以其他适当方式公布。若用户在协议修改后继续使用软件，即表示用户接受修改后的协议。\r\n2. 若用户违反本协议的任何条款，开发者有权随时终止本协议，收回软件的使用许可。协议终止后，用户应立即停止使用软件，并删除软件的所有副本。\r\n\r\n 七、法律适用与争议解决\r\n1. 本协议的签订、履行、解释及争议解决均适用[具体法律适用地区]法律。\r\n2. 若双方在本协议的履行过程中发生争议，应首先通过友好协商解决；协商不成的，任何一方均有权向有管辖权的人民法院提起诉讼。\r\n\r\n 八、其他条款\r\n1. 本协议构成双方就软件使用的全部协议，取代双方之前关于软件使用的所有口头或书面协议。\r\n2. 若本协议的任何条款被认定为无效或不可执行，不影响其他条款的有效性和可执行性。无效或不可执行的条款应被解释为尽可能接近双方原本意图的有效条款。\r\n3. 开发者未行使或延迟行使本协议项下的任何权利，不应视为对该权利的放弃；开发者对用户违反本协议的任何豁免，不应被视为对后续违约行为的豁免。\r\n",
+                Content = "=====[WindowsUpdatePause] 最终用户许可协议(EULA)=====\r\n欢迎使用本软件！本软件由HuaZi-华子(以下简称“开发者”）独立开发，未隶属于任何组织和公司。请仔细阅读本最终用户许可协议（以下简称“本协议”），在使用本软件之前，您应充分理解并同意本协议的所有条款。若您使用本软件，即表示您已接受本协议的约束。\r\n\r\n 一、授权许可\r\n1. 开发者授予用户一项非排他性、不可转让、有限的许可，允许用户在符合本协议条款的前提下，在个人设备上安装、使用本软件。\r\n2. 用户仅可将软件用于个人非商业用途。不可将软件用于商业目的。\r\n\r\n 三、软件使用限制\r\n1. 用户不得对软件进行反向工程、反编译、拆卸或以其他方式试图获取软件的源代码，除非适用法律明确允许且无法通过其他合法手段实现特定目的。\r\n2. 用户不得对软件进行修改、改编、翻译，不得创作软件的衍生作品，不得删除、隐匿软件中的任何版权声明或其他权利声明。\r\n3. 用户不得将软件出租、租赁、出借、分发或以其他方式转让给任何第三方，不得将软件用于分时共享服务或其他类似的商业服务模式。\r\n4. 用户不得利用软件从事任何违法、侵权或损害开发者合法权益的活动，包括但不限于传播恶意软件、侵犯知识产权、进行网络攻击等。\r\n\r\n 四、知识产权\r\n1. 软件及其所有组成部分的知识产权，包括但不限于版权、专利权、商标权等，均归开发者所有。本协议仅授予用户软件的使用许可，未转让任何知识产权。\r\n2. 用户承认软件中包含的开发者的知识产权，并同意在使用软件过程中遵守相关法律法规，尊重开发者的知识产权。\r\n\r\n 五、责任限制与免责声明\r\n1. 软件按“现状”提供，开发者不提供任何形式的明示或默示的保证，包括但不限于适销性、特定用途适用性、非侵权性的保证。软件可能存在缺陷、错误或故障，使用软件的风险由用户自行承担。\r\n2. 在任何情况下，开发者对因使用软件或无法使用软件而导致的任何直接、间接、偶然、特殊、示范或后果性的损害（包括但不限于数据丢失、业务中断、利润损失等）不承担责任，即使开发者已被告知可能发生此类损害。\r\n3. 若因软件使用导致用户对第三方承担任何责任，用户应自行承担全部责任，并使开发者免受任何损失和索赔。\r\n\r\n 六、协议的变更与终止\r\n1. 开发者有权随时修改本协议的条款。修改后的协议将在软件中或以其他适当方式公布。若用户在协议修改后继续使用软件，即表示用户接受修改后的协议。\r\n2. 若用户违反本协议的任何条款，开发者有权随时终止本协议，收回软件的使用许可。协议终止后，用户应立即停止使用软件，并删除软件的所有副本。\r\n\r\n 七、法律适用与争议解决\r\n1. 本协议的签订、履行、解释及争议解决均适用[具体法律适用地区]法律。\r\n2. 若双方在本协议的履行过程中发生争议，应首先通过友好协商解决；协商不成的，任何一方均有权向有管辖权的人民法院提起诉讼。\r\n\r\n 八、其他条款\r\n1. 本协议构成双方就软件使用的全部协议，取代双方之前关于软件使用的所有口头或书面协议。\r\n2. 若本协议的任何条款被认定为无效或不可执行，不影响其他条款的有效性和可执行性。无效或不可执行的条款应被解释为尽可能接近双方原本意图的有效条款。\r\n3. 开发者未行使或延迟行使本协议项下的任何权利，不应视为对该权利的放弃；开发者对用户违反本协议的任何违约行为的豁免，不应被视为对后续违约行为的豁免。\r\n",
                 CancelText = null,
                 OkText = "我已知晓",
                 Width = 1000
@@ -485,61 +620,101 @@ namespace WindowsUpdatePause
 
         private void inputNumber_Days_ValueChanged(object sender, AntdUI.DecimalEventArgs e)
         {
-            int r = 255;
-            int g = 0;
-            g = g + (int)inputNumber_Days.Value;
-            if (g > 255) 
-            {
-                r = r - (g - 255);
-                if (r < 0){r = 0;}
-                g = 255;
-            }
-            label_Display.BackColor = Color.FromArgb(r, g, 50);
+            label_Display.BackColor = GetDisplayColor(inputNumber_Days.Value);
         }
 
-        private void Main_Window_Load(object sender, EventArgs e)
+        //根据天数计算显示条颜色（0天为绿色，天数越大越偏红）
+        private Color GetDisplayColor(decimal days)
         {
-            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-
-            //读取配置文件
-            if (ReadRegistryValue(Registry.LocalMachine, "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays") == null)
-            {
-                AntdUI.Notification.open(new AntdUI.Notification.Config(this, "Title", "Text", AntdUI.TType.Info, AntdUI.TAlignFrom.TR)
-                {
-                    Title = "发生错误！",
-                    Text = "未检测到注册表项，请写入新的注册表项",
-                    Icon = AntdUI.TType.Error
-                });
-            }
-            else
-            {
-                inputNumber_Days.Value = int.Parse("" + ReadRegistryValue(Registry.LocalMachine, "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays"));
-
-            }
-            label_Display.Text = $"暂停更新上限为{ReadRegistryValue(Registry.LocalMachine, "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays", "UNKNOWN")}天";
-
-            //颜色
             int r = 255;
             int g = 0;
-            g = g + (int)inputNumber_Days.Value;
+            g = g + (int)days;
             if (g > 255)
             {
                 r = r - (g - 255);
                 if (r < 0) { r = 0; }
                 g = 255;
             }
-            label_Display.BackColor = Color.FromArgb(r, g, 50);
+            return Color.FromArgb(r, g, 50);
+        }
+
+        //刷新界面显示（统一从注册表读取，避免显示与实际值不一致）
+        private void RefreshDisplay()
+        {
+            int? days = ReadMaxPauseDays();
+            if (days.HasValue)
+            {
+                label_Display.Text = string.Format("暂停更新上限为{0}天", days.Value);
+                label_Display.BackColor = GetDisplayColor(days.Value);
+            }
+            else
+            {
+                label_Display.Text = "未检测到暂停天数上限";
+                label_Display.BackColor = Color.Gray;
+            }
+        }
+
+        private void Main_Window_Load(object sender, EventArgs e)
+        {
+            int? days = ReadMaxPauseDays();
+
+            if (!days.HasValue)
+            {
+                //【问题3修复】注册表项不存在时不再抛异常，也不再中断后续逻辑
+                AntdUI.Notification.open(new AntdUI.Notification.Config(this, "Title", "Text", AntdUI.TType.Info, AntdUI.TAlignFrom.TR)
+                {
+                    Title = "未检测到注册表项",
+                    Text = "系统里还没有暂停天数上限，请输入天数后点击“一键修改”自动创建",
+                    Icon = AntdUI.TType.Warn
+                });
+
+                inputNumber_Days.Value = 365;
+            }
+            else if (days.Value >= 0 && days.Value <= 3650)
+            {
+                inputNumber_Days.Value = days.Value;
+            }
+            else
+            {
+                inputNumber_Days.Value = 365;
+            }
+
+            RefreshDisplay();
+
+            //非管理员运行时提前提示（正常情况下清单已强制要求管理员权限）
+            if (!IsAdministrator())
+            {
+                AntdUI.Notification.open(new AntdUI.Notification.Config(this, "Title", "Text", AntdUI.TType.Info, AntdUI.TAlignFrom.TR)
+                {
+                    Title = "权限不足",
+                    Text = "当前没有管理员权限，写入注册表会失败，请右键“以管理员身份运行”",
+                    Icon = AntdUI.TType.Warn
+                });
+            }
         }
 
         private void button_Set_Click(object sender, EventArgs e)
         {
-            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            if (WriteRegistryValue(Registry.LocalMachine, "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays", inputNumber_Days.Value, RegistryValueKind.DWord)) 
+            //【修复】防止“点穿”：窗口刚弹出时如果鼠标抬起事件落在按钮上，
+            //按钮并没有真正被按下过，此时不应修改注册表。
+            if (!setButtonPressed)
+            {
+                Log("INFO", "忽略了一次非真实点击（窗口刚显示时的鼠标抬起事件）");
+                return;
+            }
+            setButtonPressed = false;
+
+            Log("INFO", "点击一键修改，目标值=" + inputNumber_Days.Value);
+
+            string error;
+            bool ok = TryWriteMaxPauseDays(inputNumber_Days.Value, out error);
+
+            if (ok)
             {
                 AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
                 {
                     Title = "写入成功！",
-                    Text = $"暂停更新最大天数已设为{inputNumber_Days.Value}，请到设置界面查看",
+                    Text = string.Format("暂停更新最大天数已设为{0}，请到“设置 - Windows 更新”查看", (int)inputNumber_Days.Value),
                     Icon = AntdUI.TType.Success
                 });
             }
@@ -548,22 +723,12 @@ namespace WindowsUpdatePause
                 AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
                 {
                     Title = "写入失败！",
-                    Text = $"请检查是否使用管理员权限运行程序",
+                    Text = string.IsNullOrEmpty(error) ? "请检查是否使用管理员权限运行程序" : error,
                     Icon = AntdUI.TType.Error
                 });
             }
-            label_Display.Text = $"暂停更新上限为{ReadRegistryValue(Registry.LocalMachine, "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays", "UNKNOWN")}天";
-            //颜色
-            int r = 255;
-            int g = 0;
-            g = g + (int)inputNumber_Days.Value;
-            if (g > 255)
-            {
-                r = r - (g - 255);
-                if (r < 0) { r = 0; }
-                g = 255;
-            }
-            label_Display.BackColor = Color.FromArgb(r, g, 50);
+
+            RefreshDisplay();
         }
     }
 }
