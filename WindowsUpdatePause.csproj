@@ -9,6 +9,10 @@
     <RootNamespace>WindowsUpdatePause</RootNamespace>
     <AssemblyName>WindowsUpdatePause</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <!-- 【修复】声明应用清单，强制以管理员身份运行，才能写入 HKLM 注册表 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 【修复】AnyCPU 不再优先使用32位，保证进程访问的是64位注册表视图 -->
+    <Prefer32Bit>false</Prefer32Bit>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <Deterministic>true</Deterministic>
@@ -122,6 +126,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
+    <None Include="app.manifest" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\IxAbout.png" />
