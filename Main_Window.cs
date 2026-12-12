@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -392,6 +393,22 @@ namespace WindowsUpdatePause
         public const string UpdateSettingsKeyPath = @"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
         //暂停天数上限的键名
         public const string MaxPauseDaysValueName = "FlightSettingsMaxPauseDays";
+        //暂停更新的“开始时间”键名（UTC，REG_SZ）
+        public static readonly string[] PauseStartValueNames = new string[]
+        {
+            "PauseUpdatesStartTime",
+            "PauseFeatureUpdatesStartTime",
+            "PauseQualityUpdatesStartTime"
+        };
+        //暂停更新的“结束/过期时间”键名（UTC，REG_SZ）
+        public static readonly string[] PauseEndValueNames = new string[]
+        {
+            "PauseUpdatesExpiryTime",
+            "PauseFeatureUpdatesEndTime",
+            "PauseQualityUpdatesEndTime"
+        };
+        //判断是否处于暂停状态时使用的过期时间键名
+        public const string PauseExpiryValueName = "PauseUpdatesExpiryTime";
 
         //打开64位视图的HKEY_LOCAL_MACHINE
         //【问题1修复】AnyCPU + Prefer32Bit 的进程默认访问的是 WOW6432Node，
@@ -570,11 +587,181 @@ namespace WindowsUpdatePause
             return true;
         }
 
+        //删除注册表值（不存在时视作成功）
+        public static bool DeleteRegistryValue(RegistryKey rootKey, string subKeyPath, string valueName)
+        {
+            try
+            {
+                using (RegistryKey subKey = rootKey.OpenSubKey(subKeyPath, true))
+                {
+                    if (subKey == null) return true;
+                    subKey.DeleteValue(valueName, false);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", "删除注册表值 " + valueName + " 失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        //把时间格式化为Windows更新使用的UTC字符串（yyyy-MM-ddTHH:mm:ssZ）
+        public static string FormatUtc(DateTime utcTime)
+        {
+            return utcTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        }
+
+        //读取暂停更新的过期时间（UTC），未暂停返回 null
+        public static DateTime? ReadPauseExpiry()
+        {
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                object value = ReadRegistryValue(baseKey, UpdateSettingsKeyPath, PauseExpiryValueName, null);
+                if (value == null) return null;
+
+                string text = Convert.ToString(value);
+                if (string.IsNullOrEmpty(text)) return null;
+
+                DateTime parsed;
+                if (DateTime.TryParseExact(text, "yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed))
+                {
+                    return parsed;
+                }
+
+                if (DateTime.TryParse(text, CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed))
+                {
+                    return parsed;
+                }
+
+                return null;
+            }
+        }
+
+        //剩余暂停天数，未暂停或已过期返回 null
+        public static int? ReadPauseRemainingDays()
+        {
+            DateTime? expiry = ReadPauseExpiry();
+            if (!expiry.HasValue) return null;
+
+            double days = (expiry.Value - DateTime.UtcNow).TotalDays;
+            if (days <= 0) return null;
+
+            return (int)Math.Ceiling(days);
+        }
+
+        //设置暂停更新：写入暂停上限 + 开始时间 + 结束时间
+        //days = 0 表示恢复更新（删除暂停时间戳）
+        public static bool TryApplyPause(decimal days, out string errorMessage)
+        {
+            errorMessage = null;
+
+            if (days < 0)
+            {
+                errorMessage = "暂停天数不能为负数";
+                return false;
+            }
+
+            if (days > 3650)
+            {
+                errorMessage = "暂停天数过大，请设置为 0 ~ 3650 之间的值";
+                return false;
+            }
+
+            int target = (int)decimal.Round(days, 0);
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime endUtc = nowUtc.AddDays(target);
+
+            try
+            {
+                using (RegistryKey baseKey = OpenLocalMachine64())
+                {
+                    //恢复更新：删除暂停时间戳即可
+                    if (target == 0)
+                    {
+                        bool ok = true;
+                        foreach (string name in PauseStartValueNames)
+                        {
+                            if (!DeleteRegistryValue(baseKey, UpdateSettingsKeyPath, name)) ok = false;
+                        }
+                        foreach (string name in PauseEndValueNames)
+                        {
+                            if (!DeleteRegistryValue(baseKey, UpdateSettingsKeyPath, name)) ok = false;
+                        }
+
+                        if (!ok)
+                        {
+                            errorMessage = "恢复更新失败，请确认已以管理员身份运行程序";
+                            return false;
+                        }
+                        return true;
+                    }
+
+                    //1. 抬高“暂停上限”，否则设置界面暂停不了这么久
+                    bool okMax = WriteRegistryValue(baseKey, UpdateSettingsKeyPath, MaxPauseDaysValueName,
+                        target, RegistryValueKind.DWord);
+                    if (!okMax)
+                    {
+                        errorMessage = "写入暂停上限失败，请确认已以管理员身份运行程序";
+                        return false;
+                    }
+
+                    //2. 写入开始时间
+                    string startText = FormatUtc(nowUtc);
+                    foreach (string name in PauseStartValueNames)
+                    {
+                        if (!WriteRegistryValue(baseKey, UpdateSettingsKeyPath, name, startText, RegistryValueKind.String))
+                        {
+                            errorMessage = "写入 " + name + " 失败";
+                            return false;
+                        }
+                    }
+
+                    //3. 写入结束/过期时间
+                    string endText = FormatUtc(endUtc);
+                    foreach (string name in PauseEndValueNames)
+                    {
+                        if (!WriteRegistryValue(baseKey, UpdateSettingsKeyPath, name, endText, RegistryValueKind.String))
+                        {
+                            errorMessage = "写入 " + name + " 失败";
+                            return false;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "写入注册表异常：" + ex.Message;
+                return false;
+            }
+
+            //回读校验：确认64位视图里的值和预期一致
+            int? checkDays = ReadMaxPauseDays();
+            if (checkDays == null || checkDays.Value != target)
+            {
+                errorMessage = "回读校验失败：暂停上限不是 " + target + " 天";
+                return false;
+            }
+
+            DateTime? checkEnd = ReadPauseExpiry();
+            if (checkEnd == null || Math.Abs((checkEnd.Value - endUtc).TotalMinutes) > 2)
+            {
+                errorMessage = "回读校验失败：暂停结束时间与预期不一致";
+                return false;
+            }
+
+            return true;
+        }
+
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.1.0";
+        public static string Version = "Release 1.0.2.0";
         //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
         private bool setButtonPressed = false;
+        //输入框的提示气泡
+        private ToolTip inputToolTip;
         //构造========================================================================================
         public Main_Window()
         {
@@ -593,6 +780,10 @@ namespace WindowsUpdatePause
             inputNumber_Days.Minimum = 0;
             inputNumber_Days.Maximum = 3650;
             inputNumber_Days.DecimalPlaces = 0;
+
+            //填写 0 表示恢复更新
+            inputToolTip = new ToolTip();
+            inputToolTip.SetToolTip(inputNumber_Days, "填写要暂停的天数；填 0 表示恢复更新（清除暂停标记）");
         }
         //事件========================================================================================
         private void button_About_Click(object sender, EventArgs e)
@@ -641,43 +832,43 @@ namespace WindowsUpdatePause
         //刷新界面显示（统一从注册表读取，避免显示与实际值不一致）
         private void RefreshDisplay()
         {
-            int? days = ReadMaxPauseDays();
-            if (days.HasValue)
+            int? remaining = ReadPauseRemainingDays();
+            if (remaining.HasValue)
             {
-                label_Display.Text = string.Format("暂停更新上限为{0}天", days.Value);
-                label_Display.BackColor = GetDisplayColor(days.Value);
+                DateTime? expiry = ReadPauseExpiry();
+                label_Display.Text = expiry.HasValue
+                    ? string.Format("已暂停至 {0:yyyy-MM-dd}", expiry.Value.ToLocalTime())
+                    : "更新已暂停";
+                label_Display.BackColor = GetDisplayColor(remaining.Value);
             }
             else
             {
-                label_Display.Text = "未检测到暂停天数上限";
-                label_Display.BackColor = Color.Gray;
+                label_Display.Text = "更新未暂停";
+                label_Display.BackColor = Color.FromArgb(46, 160, 67);
             }
         }
 
         private void Main_Window_Load(object sender, EventArgs e)
         {
-            int? days = ReadMaxPauseDays();
+            //【修复】注册表项不存在或值类型异常时不再抛 int.Parse 异常
+            int initial = 365;
 
-            if (!days.HasValue)
+            int? remaining = ReadPauseRemainingDays();
+            if (remaining.HasValue && remaining.Value > 0)
             {
-                //【问题3修复】注册表项不存在时不再抛异常，也不再中断后续逻辑
-                AntdUI.Notification.open(new AntdUI.Notification.Config(this, "Title", "Text", AntdUI.TType.Info, AntdUI.TAlignFrom.TR)
-                {
-                    Title = "未检测到注册表项",
-                    Text = "系统里还没有暂停天数上限，请输入天数后点击“一键修改”自动创建",
-                    Icon = AntdUI.TType.Warn
-                });
-
-                inputNumber_Days.Value = 365;
-            }
-            else if (days.Value >= 0 && days.Value <= 3650)
-            {
-                inputNumber_Days.Value = days.Value;
+                //已经暂停中：输入框默认填“剩余天数”
+                initial = remaining.Value > 3650 ? 3650 : remaining.Value;
             }
             else
             {
-                inputNumber_Days.Value = 365;
+                int? maxDays = ReadMaxPauseDays();
+                if (maxDays.HasValue && maxDays.Value > 0 && maxDays.Value <= 3650)
+                {
+                    initial = maxDays.Value;
+                }
             }
+
+            inputNumber_Days.Value = initial;
 
             RefreshDisplay();
 
@@ -707,14 +898,20 @@ namespace WindowsUpdatePause
             Log("INFO", "点击一键修改，目标值=" + inputNumber_Days.Value);
 
             string error;
-            bool ok = TryWriteMaxPauseDays(inputNumber_Days.Value, out error);
+            bool ok = TryApplyPause(inputNumber_Days.Value, out error);
 
             if (ok)
             {
+                int target = (int)inputNumber_Days.Value;
+                DateTime? expiry = ReadPauseExpiry();
+
                 AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
                 {
-                    Title = "写入成功！",
-                    Text = string.Format("暂停更新最大天数已设为{0}，请到“设置 - Windows 更新”查看", (int)inputNumber_Days.Value),
+                    Title = target == 0 ? "已恢复更新" : "写入成功！",
+                    Text = target == 0
+                        ? "暂停标记已清除，Windows 更新恢复正常"
+                        : string.Format("已暂停更新至 {0:yyyy-MM-dd}（{1} 天）",
+                            expiry.HasValue ? expiry.Value.ToLocalTime() : DateTime.Now.AddDays(target), target),
                     Icon = AntdUI.TType.Success
                 });
             }
