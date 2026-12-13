@@ -5,7 +5,7 @@
 修改`计算机\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings`目录下的`FlightSettingsMaxPauseDays`文件
 ## 运行库
 此程序使用[.NET Framework 4.8](https://dotnet.microsoft.com/zh-cn/download/dotnet-framework/net48)编写；UI部分使用[AntdUI](https://gitee.com/antdui/AntdUI)库开发
-1.0.4 更新内容
+## 1.0.4 更新内容
 新增「1 年（365 天）/ 2 年（730 天）/ 3 年（1095 天）」三个快捷按钮，与输入框双向联动
 天数正好等于某个年数时该按钮自动点亮，手改数字后高亮自动取消
 输入框内按回车等同于点「一键修改」
