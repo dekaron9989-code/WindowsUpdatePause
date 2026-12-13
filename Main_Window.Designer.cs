@@ -1,4 +1,4 @@
-﻿namespace WindowsUpdatePause
+namespace WindowsUpdatePause
 {
     partial class Main_Window
     {
@@ -35,6 +35,9 @@
             this.label_Days = new AntdUI.Label();
             this.label_Days2 = new AntdUI.Label();
             this.button_Set = new AntdUI.Button();
+            this.button_1Year = new AntdUI.Button();
+            this.button_2Year = new AntdUI.Button();
+            this.button_3Year = new AntdUI.Button();
             this.inputNumber_Days = new AntdUI.InputNumber();
             this.label_Display = new AntdUI.Label();
             this.pageHeader.SuspendLayout();
@@ -94,13 +97,46 @@
             this.label_Days2.TabIndex = 4;
             this.label_Days2.Text = "天";
             // 
+            // button_1Year
+            // 
+            this.button_1Year.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_1Year.Location = new System.Drawing.Point(13, 140);
+            this.button_1Year.Name = "button_1Year";
+            this.button_1Year.Radius = 4;
+            this.button_1Year.Size = new System.Drawing.Size(132, 34);
+            this.button_1Year.TabIndex = 7;
+            this.button_1Year.Text = "1 年（365 天）";
+            this.button_1Year.Click += new System.EventHandler(this.button_Preset_Click);
+            // 
+            // button_2Year
+            // 
+            this.button_2Year.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_2Year.Location = new System.Drawing.Point(150, 140);
+            this.button_2Year.Name = "button_2Year";
+            this.button_2Year.Radius = 4;
+            this.button_2Year.Size = new System.Drawing.Size(132, 34);
+            this.button_2Year.TabIndex = 8;
+            this.button_2Year.Text = "2 年（730 天）";
+            this.button_2Year.Click += new System.EventHandler(this.button_Preset_Click);
+            // 
+            // button_3Year
+            // 
+            this.button_3Year.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_3Year.Location = new System.Drawing.Point(287, 140);
+            this.button_3Year.Name = "button_3Year";
+            this.button_3Year.Radius = 4;
+            this.button_3Year.Size = new System.Drawing.Size(132, 34);
+            this.button_3Year.TabIndex = 9;
+            this.button_3Year.Text = "3 年（1095 天）";
+            this.button_3Year.Click += new System.EventHandler(this.button_Preset_Click);
+            // 
             // button_Set
             // 
             this.button_Set.HandCursor = System.Windows.Forms.Cursors.Default;
-            this.button_Set.Location = new System.Drawing.Point(13, 132);
+            this.button_Set.Location = new System.Drawing.Point(13, 182);
             this.button_Set.Name = "button_Set";
             this.button_Set.Radius = 4;
-            this.button_Set.Size = new System.Drawing.Size(405, 38);
+            this.button_Set.Size = new System.Drawing.Size(406, 38);
             this.button_Set.TabIndex = 5;
             this.button_Set.Text = "一键修改";
             this.button_Set.Type = AntdUI.TTypeMini.Primary;
@@ -136,7 +172,10 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(430, 182);
+            this.ClientSize = new System.Drawing.Size(430, 234);
+            this.Controls.Add(this.button_3Year);
+            this.Controls.Add(this.button_2Year);
+            this.Controls.Add(this.button_1Year);
             this.Controls.Add(this.label_Display);
             this.Controls.Add(this.inputNumber_Days);
             this.Controls.Add(this.button_Set);
@@ -165,8 +204,10 @@
         private AntdUI.Label label_Days;
         private AntdUI.Label label_Days2;
         private AntdUI.Button button_Set;
+        private AntdUI.Button button_1Year;
+        private AntdUI.Button button_2Year;
+        private AntdUI.Button button_3Year;
         private AntdUI.InputNumber inputNumber_Days;
         private AntdUI.Label label_Display;
     }
 }
-
