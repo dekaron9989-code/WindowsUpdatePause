@@ -757,7 +757,7 @@ namespace WindowsUpdatePause
 
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.3.0";
+        public static string Version = "Release 1.0.4.0";
         //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
         private bool setButtonPressed = false;
         //输入框的提示气泡
@@ -784,6 +784,15 @@ namespace WindowsUpdatePause
             //填写 0 表示恢复更新
             inputToolTip = new ToolTip();
             inputToolTip.SetToolTip(inputNumber_Days, "填写要暂停的天数；填 0 表示恢复更新（清除暂停标记）");
+            inputToolTip.SetToolTip(button_1Year, "快捷设为 365 天（1 年）");
+            inputToolTip.SetToolTip(button_2Year, "快捷设为 730 天（2 年）");
+            inputToolTip.SetToolTip(button_3Year, "快捷设为 1095 天（3 年）");
+
+            //输入框里按回车，等同于点“一键修改”
+            inputNumber_Days.KeyDown += inputNumber_Days_KeyDown;
+
+            //按钮初始状态与输入框保持一致
+            UpdatePresetHighlight();
         }
         //事件========================================================================================
         private void button_About_Click(object sender, EventArgs e)
@@ -813,6 +822,46 @@ namespace WindowsUpdatePause
         {
             //【新增】输入框里的数字一变，上面的提示条就跟着预览“将会暂停到哪天”
             PreviewDisplay(inputNumber_Days.Value);
+            //快捷按钮高亮跟随当前值
+            UpdatePresetHighlight();
+        }
+
+        //三个快捷按钮对应的天数（1年 / 2年 / 3年）
+        private static readonly int[] PresetDays = new int[] { 365, 730, 1095 };
+
+        //点击“1 年 / 2 年 / 3 年”：只把天数填进输入框，是否真的写入由“一键修改”决定
+        private void button_Preset_Click(object sender, EventArgs e)
+        {
+            AntdUI.Button btn = sender as AntdUI.Button;
+            if (btn == null) return;
+
+            int days = 0;
+            if (btn == button_1Year) days = PresetDays[0];
+            else if (btn == button_2Year) days = PresetDays[1];
+            else if (btn == button_3Year) days = PresetDays[2];
+            if (days <= 0) return;
+
+            Log("INFO", "点击快捷按钮“" + btn.Text + "”，天数设为 " + days);
+            inputNumber_Days.Value = days;   //触发 ValueChanged → 预览 + 高亮
+        }
+
+        //当前天数正好等于某个快捷按钮时，把它点亮（主色），其余保持默认样式
+        private void UpdatePresetHighlight()
+        {
+            int current = (int)decimal.Round(inputNumber_Days.Value, 0);
+            button_1Year.Type = current == PresetDays[0] ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
+            button_2Year.Type = current == PresetDays[1] ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
+            button_3Year.Type = current == PresetDays[2] ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
+        }
+
+        //输入框里按回车 = 直接执行“一键修改”
+        private void inputNumber_Days_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Return)
+            {
+                e.SuppressKeyPress = true;
+                ApplyCurrent();
+            }
         }
 
         //预览：根据输入的天数，显示按“现在”计算出来的暂停结束日期
@@ -889,6 +938,7 @@ namespace WindowsUpdatePause
             inputNumber_Days.Value = initial;
 
             RefreshDisplay();
+            UpdatePresetHighlight();
 
             //非管理员运行时提前提示（正常情况下清单已强制要求管理员权限）
             if (!IsAdministrator())
@@ -913,14 +963,20 @@ namespace WindowsUpdatePause
             }
             setButtonPressed = false;
 
-            Log("INFO", "点击一键修改，目标值=" + inputNumber_Days.Value);
+            ApplyCurrent();
+        }
+
+        //把输入框里的天数写入注册表（“一键修改”按钮与回车键共用）
+        private void ApplyCurrent()
+        {
+            Log("INFO", "执行修改，目标值=" + inputNumber_Days.Value);
 
             string error;
             bool ok = TryApplyPause(inputNumber_Days.Value, out error);
 
             if (ok)
             {
-                int target = (int)inputNumber_Days.Value;
+                int target = (int)decimal.Round(inputNumber_Days.Value, 0);
                 DateTime? expiry = ReadPauseExpiry();
 
                 AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
@@ -944,6 +1000,7 @@ namespace WindowsUpdatePause
             }
 
             RefreshDisplay();
+            UpdatePresetHighlight();
         }
     }
 }
