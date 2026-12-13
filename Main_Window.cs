@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -755,13 +755,115 @@ namespace WindowsUpdatePause
             return true;
         }
 
+        //=========================================驱动更新策略=========================================
+        //Windows 更新的“策略”键：驱动更新开关写在这里（64 位视图）
+        public const string UpdatePolicyKeyPath = @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+        //1 = 不通过 Windows 更新提供驱动
+        public const string ExcludeDriversValueName = "ExcludeWUDriversInQualityUpdate";
+
+        //读取暂停开始时间（UTC），取不到返回 null
+        public static DateTime? ReadPauseStart()
+        {
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                object value = ReadRegistryValue(baseKey, UpdateSettingsKeyPath, "PauseUpdatesStartTime", null);
+                return ParseUtcValue(value);
+            }
+        }
+
+        //把注册表里的 UTC 字符串解析成 DateTime（容错）
+        private static DateTime? ParseUtcValue(object value)
+        {
+            if (value == null) return null;
+
+            string text = Convert.ToString(value);
+            if (string.IsNullOrEmpty(text)) return null;
+
+            DateTime parsed;
+            if (DateTime.TryParseExact(text, "yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed))
+            {
+                return parsed;
+            }
+
+            if (DateTime.TryParse(text, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed))
+            {
+                return parsed;
+            }
+
+            return null;
+        }
+
+        //当前是否已屏蔽“通过 Windows 更新安装驱动”
+        public static bool IsDriverUpdateBlocked()
+        {
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                object value = ReadRegistryValue(baseKey, UpdatePolicyKeyPath, ExcludeDriversValueName, null);
+                if (value == null) return false;
+
+                int result;
+                if (value is int) return (int)value == 1;
+                if (int.TryParse(Convert.ToString(value), out result)) return result == 1;
+                return false;
+            }
+        }
+
+        //设置驱动更新开关，写入后回读校验
+        public static bool TrySetDriverUpdateBlocked(bool blocked, out string errorMessage)
+        {
+            errorMessage = null;
+
+            try
+            {
+                using (RegistryKey baseKey = OpenLocalMachine64())
+                {
+                    if (blocked)
+                    {
+                        bool ok = WriteRegistryValue(baseKey, UpdatePolicyKeyPath, ExcludeDriversValueName,
+                            1, RegistryValueKind.DWord);
+                        if (!ok)
+                        {
+                            errorMessage = "写入驱动更新策略失败，请确认已以管理员身份运行程序";
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        //恢复驱动更新：删除策略值即可（不动的其它策略保持原样）
+                        if (!DeleteRegistryValue(baseKey, UpdatePolicyKeyPath, ExcludeDriversValueName))
+                        {
+                            errorMessage = "清除驱动更新策略失败，请确认已以管理员身份运行程序";
+                            return false;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "写入驱动更新策略异常：" + ex.Message;
+                return false;
+            }
+
+            if (IsDriverUpdateBlocked() != blocked)
+            {
+                errorMessage = "回读校验失败：驱动更新策略没有按预期生效";
+                return false;
+            }
+
+            return true;
+        }
+
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.4.0";
+        public static string Version = "Release 1.0.5.0";
         //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
         private bool setButtonPressed = false;
         //输入框的提示气泡
         private ToolTip inputToolTip;
+        //界面内部同步标记：天数↔日期↔开关互相回填时，避免事件被当成用户操作
+        private bool syncingUi = false;
         //构造========================================================================================
         public Main_Window()
         {
@@ -787,6 +889,15 @@ namespace WindowsUpdatePause
             inputToolTip.SetToolTip(button_1Year, "快捷设为 365 天（1 年）");
             inputToolTip.SetToolTip(button_2Year, "快捷设为 730 天（2 年）");
             inputToolTip.SetToolTip(button_3Year, "快捷设为 1095 天（3 年）");
+            inputToolTip.SetToolTip(datePicker_PauseDate, "直接选一个结束日期，会自动换算成天数");
+            inputToolTip.SetToolTip(button_Resume, "立即清除暂停标记，Windows 更新恢复正常（等同把天数改为 0）");
+            inputToolTip.SetToolTip(switch_Driver, "开启后，Windows 更新不再自动安装硬件驱动（写入系统策略键）");
+            inputToolTip.SetToolTip(label_Status, "数据每次都从 64 位注册表视图重新读取，可用来核对是否真的写进去了");
+
+            //日期选择器：只能选今天 ~ 3650 天后
+            datePicker_PauseDate.MinDate = DateTime.Today;
+            datePicker_PauseDate.MaxDate = DateTime.Today.AddDays(3650);
+            datePicker_PauseDate.Format = "yyyy-MM-dd";
 
             //输入框里按回车，等同于点“一键修改”
             inputNumber_Days.KeyDown += inputNumber_Days_KeyDown;
@@ -824,6 +935,159 @@ namespace WindowsUpdatePause
             PreviewDisplay(inputNumber_Days.Value);
             //快捷按钮高亮跟随当前值
             UpdatePresetHighlight();
+
+            //【1.0.5】天数变了，日期选择器跟着走（内部同步时不再反向触发）
+            if (!syncingUi)
+            {
+                SyncDateFromDays();
+            }
+
+            UpdateStatusPanel();
+        }
+
+        //天数 → 日期：把“今天 + 天数”写进日期选择器
+        private void SyncDateFromDays()
+        {
+            int days = (int)decimal.Round(inputNumber_Days.Value, 0);
+            if (days < 0) days = 0;
+            if (days > 3650) days = 3650;
+
+            syncingUi = true;
+            try
+            {
+                datePicker_PauseDate.Value = DateTime.Today.AddDays(days);
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+        }
+
+        //日期 → 天数：用户选了日期后，反算成天数填回输入框
+        private void datePicker_PauseDate_ValueChanged(object sender, AntdUI.DateTimeNEventArgs e)
+        {
+            if (syncingUi) return;
+            if (!e.Value.HasValue) return;
+
+            int days = (int)(e.Value.Value.Date - DateTime.Today).TotalDays;
+            if (days < 0) days = 0;
+            if (days > 3650) days = 3650;
+
+            Log("INFO", "选择日期 " + e.Value.Value.ToString("yyyy-MM-dd") + "，换算天数 " + days);
+
+            syncingUi = true;
+            try
+            {
+                inputNumber_Days.Value = days;
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            //上面的 ValueChanged 已经刷新过预览和高亮，这里只需要同步状态面板
+            UpdateStatusPanel();
+        }
+
+        //【1.0.5】驱动更新开关：勾选即写策略键，取消即删除策略值
+        private void switch_Driver_CheckedChanged(object sender, AntdUI.BoolEventArgs e)
+        {
+            if (syncingUi) return;
+
+            bool want = e.Value;
+            string error;
+            bool ok = TrySetDriverUpdateBlocked(want, out error);
+
+            if (!ok)
+            {
+                //写失败要把开关拨回去，避免界面骗人
+                syncingUi = true;
+                try
+                {
+                    switch_Driver.Checked = !want;
+                }
+                finally
+                {
+                    syncingUi = false;
+                }
+            }
+
+            AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
+            {
+                Title = ok ? "设置成功" : "设置失败",
+                Text = ok
+                    ? (want ? "已屏蔽驱动更新：Windows 更新不再自动安装硬件驱动" : "已恢复驱动更新：Windows 更新可正常提供驱动")
+                    : (string.IsNullOrEmpty(error) ? "请检查是否使用管理员权限运行程序" : error),
+                Icon = ok ? AntdUI.TType.Success : AntdUI.TType.Error
+            });
+
+            UpdateStatusPanel();
+        }
+
+        //【1.0.5】独立的“恢复更新”按钮：把天数归零后立即写入
+        private void button_Resume_Click(object sender, EventArgs e)
+        {
+            Log("INFO", "点击“恢复更新”");
+
+            syncingUi = true;
+            try
+            {
+                inputNumber_Days.Value = 0;
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            PreviewDisplay(0);
+            UpdatePresetHighlight();
+            ApplyCurrent();
+        }
+
+        //【1.0.5】只读状态面板：每次从 64 位注册表视图重新读，方便核对
+        private void UpdateStatusPanel()
+        {
+            if (label_Status == null) return;
+
+            int? maxDays = ReadMaxPauseDays();
+            DateTime? start = ReadPauseStart();
+            DateTime? expiry = ReadPauseExpiry();
+            int? remaining = ReadPauseRemainingDays();
+
+            int previewDays = (int)decimal.Round(inputNumber_Days.Value, 0);
+            if (previewDays < 0) previewDays = 0;
+
+            StringBuilder sb = new StringBuilder();
+
+            sb.Append("暂停上限：");
+            sb.Append(maxDays.HasValue ? maxDays.Value.ToString() + " 天" : "未设置");
+            sb.Append("　　预览结束：");
+            sb.Append(DateTime.Today.AddDays(previewDays).ToString("yyyy-MM-dd"));
+            sb.AppendLine();
+
+            sb.Append("开始时间：");
+            sb.Append(start.HasValue ? start.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—");
+            sb.AppendLine();
+
+            sb.Append("结束时间：");
+            if (expiry.HasValue)
+            {
+                sb.Append(expiry.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
+                sb.Append(remaining.HasValue
+                    ? "（剩 " + remaining.Value.ToString() + " 天）"
+                    : "（已到期）");
+            }
+            else
+            {
+                sb.Append("—（当前未暂停）");
+            }
+            sb.AppendLine();
+
+            sb.Append("驱动更新：");
+            sb.Append(IsDriverUpdateBlocked() ? "已屏蔽" : "正常接收");
+            sb.Append("　　HKLM 64 位视图");
+
+            label_Status.Text = sb.ToString();
         }
 
         //三个快捷按钮对应的天数（1年 / 2年 / 3年）
@@ -940,6 +1204,35 @@ namespace WindowsUpdatePause
             RefreshDisplay();
             UpdatePresetHighlight();
 
+            //【1.0.5】日期选择器与驱动开关按注册表真实状态初始化（同步期间不触发写注册表）
+            syncingUi = true;
+            try
+            {
+                datePicker_PauseDate.Value = DateTime.Today.AddDays(initial > 3650 ? 3650 : initial);
+                switch_Driver.Checked = IsDriverUpdateBlocked();
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            UpdateStatusPanel();
+
+            //【1.0.5】到期提醒：暂停即将结束（≤7 天）时提醒一次
+            int? remainingDays = ReadPauseRemainingDays();
+            if (remainingDays.HasValue && remainingDays.Value <= 7)
+            {
+                DateTime? expiryNotice = ReadPauseExpiry();
+                AntdUI.Notification.open(new AntdUI.Notification.Config(this, "Title", "Text", AntdUI.TType.Info, AntdUI.TAlignFrom.TR)
+                {
+                    Title = "暂停即将到期",
+                    Text = string.Format("更新暂停将在 {0} 到期（还剩 {1} 天），需要的话改个天数再点“一键修改”",
+                        expiryNotice.HasValue ? expiryNotice.Value.ToLocalTime().ToString("yyyy-MM-dd") : "近期",
+                        remainingDays.Value),
+                    Icon = AntdUI.TType.Warn
+                });
+            }
+
             //非管理员运行时提前提示（正常情况下清单已强制要求管理员权限）
             if (!IsAdministrator())
             {
@@ -1001,6 +1294,7 @@ namespace WindowsUpdatePause
 
             RefreshDisplay();
             UpdatePresetHighlight();
+            UpdateStatusPanel();
         }
     }
 }

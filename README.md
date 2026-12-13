@@ -11,6 +11,19 @@
 
 ## 更新记录
 
+### Release 1.0.5.0
+- 新增“或暂停到：”日期选择器：选日期自动换算成天数，改天数/点年数按钮日期也跟着变，三者联动
+- 新增独立的“恢复更新”按钮，不用再把天数手动改成 0
+- 启动时若暂停只剩 7 天以内，会弹一次“暂停即将到期”提醒
+- 新增只读状态面板：暂停上限、开始时间、结束时间（剩余天数）、驱动更新状态，每次从 64 位注册表视图重新读取，可用来核对是否真的写入成功
+- 新增“不通过 Windows 更新安装驱动”开关，写 `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\ExcludeWUDriversInQualityUpdate`
+- 新增命令行参数，适合批处理/计划任务调用：
+  - `WindowsUpdatePause.exe /days 730` 按天数暂停
+  - `WindowsUpdatePause.exe /pause 2028-12-12` 暂停到指定日期（也支持 `20281212`）
+  - `WindowsUpdatePause.exe /resume` 恢复更新
+  - `WindowsUpdatePause.exe /driver on|off` 屏蔽/恢复驱动更新
+  - 追加 `/silent` 不弹结果框，靠退出码判断（0 成功，1 失败，2 参数错误）
+
 ### Release 1.0.4.0
 - 新增“1 年 / 2 年 / 3 年”三个快捷按钮，点一下就把天数填成 365 / 730 / 1095
 - 快捷按钮与输入框双向联动：天数正好等于某个年数时该按钮自动点亮，手改数字后高亮随之取消

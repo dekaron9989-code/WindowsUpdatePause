@@ -1,4 +1,4 @@
-namespace WindowsUpdatePause
+﻿namespace WindowsUpdatePause
 {
     partial class Main_Window
     {
@@ -35,11 +35,18 @@ namespace WindowsUpdatePause
             this.label_Days = new AntdUI.Label();
             this.label_Days2 = new AntdUI.Label();
             this.button_Set = new AntdUI.Button();
+            this.button_Resume = new AntdUI.Button();
             this.button_1Year = new AntdUI.Button();
             this.button_2Year = new AntdUI.Button();
             this.button_3Year = new AntdUI.Button();
             this.inputNumber_Days = new AntdUI.InputNumber();
             this.label_Display = new AntdUI.Label();
+            this.label_Date = new AntdUI.Label();
+            this.datePicker_PauseDate = new AntdUI.DatePicker();
+            this.label_Driver = new AntdUI.Label();
+            this.switch_Driver = new AntdUI.Switch();
+            this.label_Status = new AntdUI.Label();
+            this.label_Footer = new AntdUI.Label();
             this.pageHeader.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -130,17 +137,89 @@ namespace WindowsUpdatePause
             this.button_3Year.Text = "3 年（1095 天）";
             this.button_3Year.Click += new System.EventHandler(this.button_Preset_Click);
             // 
+            // label_Date
+            // 
+            this.label_Date.HandCursor = System.Windows.Forms.Cursors.Default;
+            this.label_Date.Location = new System.Drawing.Point(13, 182);
+            this.label_Date.Name = "label_Date";
+            this.label_Date.Size = new System.Drawing.Size(74, 23);
+            this.label_Date.TabIndex = 10;
+            this.label_Date.Text = "或暂停到：";
+            // 
+            // datePicker_PauseDate
+            // 
+            this.datePicker_PauseDate.Format = "yyyy-MM-dd";
+            this.datePicker_PauseDate.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.datePicker_PauseDate.Location = new System.Drawing.Point(90, 177);
+            this.datePicker_PauseDate.Name = "datePicker_PauseDate";
+            this.datePicker_PauseDate.Radius = 4;
+            this.datePicker_PauseDate.Size = new System.Drawing.Size(328, 33);
+            this.datePicker_PauseDate.TabIndex = 11;
+            this.datePicker_PauseDate.ValueChanged += new AntdUI.DateTimeNEventHandler(this.datePicker_PauseDate_ValueChanged);
+            // 
+            // label_Driver
+            // 
+            this.label_Driver.HandCursor = System.Windows.Forms.Cursors.Default;
+            this.label_Driver.Location = new System.Drawing.Point(13, 219);
+            this.label_Driver.Name = "label_Driver";
+            this.label_Driver.Size = new System.Drawing.Size(300, 23);
+            this.label_Driver.TabIndex = 12;
+            this.label_Driver.Text = "不通过 Windows 更新安装驱动";
+            // 
+            // switch_Driver
+            // 
+            this.switch_Driver.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.switch_Driver.Location = new System.Drawing.Point(374, 217);
+            this.switch_Driver.Name = "switch_Driver";
+            this.switch_Driver.Size = new System.Drawing.Size(44, 24);
+            this.switch_Driver.TabIndex = 13;
+            this.switch_Driver.CheckedChanged += new AntdUI.BoolEventHandler(this.switch_Driver_CheckedChanged);
+            // 
+            // label_Status
+            // 
+            this.label_Status.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(96)))), ((int)(((byte)(96)))), ((int)(((byte)(96)))));
+            this.label_Status.HandCursor = System.Windows.Forms.Cursors.Default;
+            this.label_Status.Location = new System.Drawing.Point(13, 248);
+            this.label_Status.Name = "label_Status";
+            this.label_Status.Size = new System.Drawing.Size(405, 70);
+            this.label_Status.TabIndex = 14;
+            this.label_Status.Text = "正在读取注册表…";
+            this.label_Status.TextMultiLine = true;
+            // 
             // button_Set
             // 
             this.button_Set.HandCursor = System.Windows.Forms.Cursors.Default;
-            this.button_Set.Location = new System.Drawing.Point(13, 182);
+            this.button_Set.Location = new System.Drawing.Point(13, 328);
             this.button_Set.Name = "button_Set";
             this.button_Set.Radius = 4;
-            this.button_Set.Size = new System.Drawing.Size(406, 38);
+            this.button_Set.Size = new System.Drawing.Size(262, 38);
             this.button_Set.TabIndex = 5;
             this.button_Set.Text = "一键修改";
             this.button_Set.Type = AntdUI.TTypeMini.Primary;
             this.button_Set.Click += new System.EventHandler(this.button_Set_Click);
+            // 
+            // button_Resume
+            // 
+            this.button_Resume.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_Resume.Location = new System.Drawing.Point(285, 328);
+            this.button_Resume.Name = "button_Resume";
+            this.button_Resume.Radius = 4;
+            this.button_Resume.Size = new System.Drawing.Size(134, 38);
+            this.button_Resume.TabIndex = 15;
+            this.button_Resume.Text = "恢复更新";
+            this.button_Resume.Click += new System.EventHandler(this.button_Resume_Click);
+            // 
+            // label_Footer
+            // 
+            this.label_Footer.Font = new System.Drawing.Font("微软雅黑", 8F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
+            this.label_Footer.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(140)))), ((int)(((byte)(140)))), ((int)(((byte)(140)))));
+            this.label_Footer.HandCursor = System.Windows.Forms.Cursors.Default;
+            this.label_Footer.Location = new System.Drawing.Point(13, 373);
+            this.label_Footer.Name = "label_Footer";
+            this.label_Footer.Size = new System.Drawing.Size(405, 32);
+            this.label_Footer.TabIndex = 16;
+            this.label_Footer.Text = "命令行：/days 730 ｜ /pause 2028-12-12 ｜ /resume ｜ /driver off ｜ /silent";
+            this.label_Footer.TextMultiLine = true;
             // 
             // inputNumber_Days
             // 
@@ -172,7 +251,14 @@ namespace WindowsUpdatePause
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(430, 234);
+            this.ClientSize = new System.Drawing.Size(430, 412);
+            this.Controls.Add(this.label_Footer);
+            this.Controls.Add(this.button_Resume);
+            this.Controls.Add(this.label_Status);
+            this.Controls.Add(this.switch_Driver);
+            this.Controls.Add(this.label_Driver);
+            this.Controls.Add(this.datePicker_PauseDate);
+            this.Controls.Add(this.label_Date);
             this.Controls.Add(this.button_3Year);
             this.Controls.Add(this.button_2Year);
             this.Controls.Add(this.button_1Year);
@@ -204,10 +290,17 @@ namespace WindowsUpdatePause
         private AntdUI.Label label_Days;
         private AntdUI.Label label_Days2;
         private AntdUI.Button button_Set;
+        private AntdUI.Button button_Resume;
         private AntdUI.Button button_1Year;
         private AntdUI.Button button_2Year;
         private AntdUI.Button button_3Year;
         private AntdUI.InputNumber inputNumber_Days;
         private AntdUI.Label label_Display;
+        private AntdUI.Label label_Date;
+        private AntdUI.DatePicker datePicker_PauseDate;
+        private AntdUI.Label label_Driver;
+        private AntdUI.Switch switch_Driver;
+        private AntdUI.Label label_Status;
+        private AntdUI.Label label_Footer;
     }
 }
