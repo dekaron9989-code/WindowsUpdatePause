@@ -47,6 +47,9 @@
             this.switch_Driver = new AntdUI.Switch();
             this.label_Status = new AntdUI.Label();
             this.label_Footer = new AntdUI.Label();
+            this.checkBox_AutoRenew = new AntdUI.Checkbox();
+            this.button_Backup = new AntdUI.Button();
+            this.button_Restore = new AntdUI.Button();
             this.pageHeader.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -189,7 +192,7 @@
             // button_Set
             // 
             this.button_Set.HandCursor = System.Windows.Forms.Cursors.Default;
-            this.button_Set.Location = new System.Drawing.Point(13, 328);
+            this.button_Set.Location = new System.Drawing.Point(13, 356);
             this.button_Set.Name = "button_Set";
             this.button_Set.Radius = 4;
             this.button_Set.Size = new System.Drawing.Size(262, 38);
@@ -201,7 +204,7 @@
             // button_Resume
             // 
             this.button_Resume.HandCursor = System.Windows.Forms.Cursors.Hand;
-            this.button_Resume.Location = new System.Drawing.Point(285, 328);
+            this.button_Resume.Location = new System.Drawing.Point(285, 356);
             this.button_Resume.Name = "button_Resume";
             this.button_Resume.Radius = 4;
             this.button_Resume.Size = new System.Drawing.Size(134, 38);
@@ -214,12 +217,44 @@
             this.label_Footer.Font = new System.Drawing.Font("微软雅黑", 8F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(134)));
             this.label_Footer.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(140)))), ((int)(((byte)(140)))), ((int)(((byte)(140)))));
             this.label_Footer.HandCursor = System.Windows.Forms.Cursors.Default;
-            this.label_Footer.Location = new System.Drawing.Point(13, 373);
+            this.label_Footer.Location = new System.Drawing.Point(13, 402);
             this.label_Footer.Name = "label_Footer";
-            this.label_Footer.Size = new System.Drawing.Size(405, 32);
+            this.label_Footer.Size = new System.Drawing.Size(405, 46);
             this.label_Footer.TabIndex = 16;
-            this.label_Footer.Text = "命令行：/days 730 ｜ /pause 2028-12-12 ｜ /resume ｜ /driver off ｜ /silent";
+            this.label_Footer.Text = "命令行：/days 730 ｜ /pause 2028-12-12 ｜ /resume ｜ /driver off\r\n　　　　/status ｜ /help ｜ /version ｜ /silent";
             this.label_Footer.TextMultiLine = true;
+            // 
+            // checkBox_AutoRenew
+            // 
+            this.checkBox_AutoRenew.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.checkBox_AutoRenew.Location = new System.Drawing.Point(13, 323);
+            this.checkBox_AutoRenew.Name = "checkBox_AutoRenew";
+            this.checkBox_AutoRenew.Size = new System.Drawing.Size(196, 26);
+            this.checkBox_AutoRenew.TabIndex = 17;
+            this.checkBox_AutoRenew.Text = "剩余 7 天内自动续期";
+            this.checkBox_AutoRenew.CheckedChanged += new AntdUI.BoolEventHandler(this.checkBox_AutoRenew_CheckedChanged);
+            // 
+            // button_Backup
+            // 
+            this.button_Backup.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_Backup.Location = new System.Drawing.Point(221, 321);
+            this.button_Backup.Name = "button_Backup";
+            this.button_Backup.Radius = 4;
+            this.button_Backup.Size = new System.Drawing.Size(90, 28);
+            this.button_Backup.TabIndex = 18;
+            this.button_Backup.Text = "备份";
+            this.button_Backup.Click += new System.EventHandler(this.button_Backup_Click);
+            // 
+            // button_Restore
+            // 
+            this.button_Restore.HandCursor = System.Windows.Forms.Cursors.Hand;
+            this.button_Restore.Location = new System.Drawing.Point(318, 321);
+            this.button_Restore.Name = "button_Restore";
+            this.button_Restore.Radius = 4;
+            this.button_Restore.Size = new System.Drawing.Size(100, 28);
+            this.button_Restore.TabIndex = 19;
+            this.button_Restore.Text = "还原";
+            this.button_Restore.Click += new System.EventHandler(this.button_Restore_Click);
             // 
             // inputNumber_Days
             // 
@@ -251,8 +286,11 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(430, 412);
+            this.ClientSize = new System.Drawing.Size(430, 456);
             this.Controls.Add(this.label_Footer);
+            this.Controls.Add(this.button_Restore);
+            this.Controls.Add(this.button_Backup);
+            this.Controls.Add(this.checkBox_AutoRenew);
             this.Controls.Add(this.button_Resume);
             this.Controls.Add(this.label_Status);
             this.Controls.Add(this.switch_Driver);
@@ -302,5 +340,8 @@
         private AntdUI.Switch switch_Driver;
         private AntdUI.Label label_Status;
         private AntdUI.Label label_Footer;
+        private AntdUI.Checkbox checkBox_AutoRenew;
+        private AntdUI.Button button_Backup;
+        private AntdUI.Button button_Restore;
     }
 }

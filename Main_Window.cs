@@ -160,8 +160,8 @@ namespace WindowsUpdatePause
         {
             try
             {
-                // 获取当前时间并格式化
-                string timestamp = DateTime.Now.ToString("HH:mm:ss");
+                // 获取当前时间并格式化（跨天也能区分先后）
+                string timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
 
                 // 构造完整日志条目
                 string logContent = "[" + timestamp + "][" + level + "]: " + message;
@@ -169,8 +169,25 @@ namespace WindowsUpdatePause
                 // 拼接完整文件路径
                 string logPath = Path.Combine(Application.StartupPath, "Log.log");
 
-                // 使用追加模式写入文件
-                using (StreamWriter sw = new StreamWriter(logPath, true))
+                // 日志超过 1MB 时轮转一次，只保留上一份，避免长期使用后无限增长
+                try
+                {
+                    FileInfo logInfo = new FileInfo(logPath);
+                    if (logInfo.Exists && logInfo.Length > 1024 * 1024)
+                    {
+                        string oldPath = Path.Combine(Application.StartupPath, "Log.old.log");
+                        if (File.Exists(oldPath))
+                            File.Delete(oldPath);
+                        File.Move(logPath, oldPath);
+                    }
+                }
+                catch
+                {
+                    // 轮转失败不影响这次写入
+                }
+
+                // 使用追加模式写入文件（无 BOM，避免某些编辑器显示乱码）
+                using (StreamWriter sw = new StreamWriter(logPath, true, new UTF8Encoding(false)))
                 {
                     sw.WriteLine(logContent);
                 }
@@ -857,13 +874,17 @@ namespace WindowsUpdatePause
 
         //变量========================================================================================
         public static string Title = "Windows更新暂停器";
-        public static string Version = "Release 1.0.5.0";
+        public static string Version = "Release 1.0.6.0";
         //标记“一键修改”按钮是否被真实按下过（用于过滤点穿产生的点击）
         private bool setButtonPressed = false;
         //输入框的提示气泡
         private ToolTip inputToolTip;
         //界面内部同步标记：天数↔日期↔开关互相回填时，避免事件被当成用户操作
         private bool syncingUi = false;
+        //【1.0.6】状态面板定时刷新（在系统设置里改过之后，界面能自己跟上）
+        private Timer statusTimer;
+        //【1.0.6】自动续期本次运行中是否已提示过，避免反复弹窗
+        private bool autoRenewNotified = false;
         //构造========================================================================================
         public Main_Window()
         {
@@ -893,6 +914,10 @@ namespace WindowsUpdatePause
             inputToolTip.SetToolTip(button_Resume, "立即清除暂停标记，Windows 更新恢复正常（等同把天数改为 0）");
             inputToolTip.SetToolTip(switch_Driver, "开启后，Windows 更新不再自动安装硬件驱动（写入系统策略键）");
             inputToolTip.SetToolTip(label_Status, "数据每次都从 64 位注册表视图重新读取，可用来核对是否真的写进去了");
+            //【1.0.6】新增控件的提示
+            inputToolTip.SetToolTip(checkBox_AutoRenew, "勾选后：暂停剩余 ≤7 天时，程序启动或运行期间会自动按“暂停上限”重新暂停一次");
+            inputToolTip.SetToolTip(button_Backup, "把当前的暂停天数、开始/结束时间、驱动策略导出为备份文件");
+            inputToolTip.SetToolTip(button_Restore, "从备份文件恢复上面的几项设置（只动本程序写的那几个值）");
 
             //日期选择器：只能选今天 ~ 3650 天后
             datePicker_PauseDate.MinDate = DateTime.Today;
@@ -904,6 +929,23 @@ namespace WindowsUpdatePause
 
             //按钮初始状态与输入框保持一致
             UpdatePresetHighlight();
+
+            //【1.0.6】自动续期开关按上次保存的状态恢复（内部同步时不写回文件）
+            syncingUi = true;
+            try
+            {
+                checkBox_AutoRenew.Checked = ReadAutoRenewSetting();
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            //【1.0.6】每 5 秒重读一次注册表状态：在系统设置里手动恢复或修改后，面板不会一直显示旧值
+            statusTimer = new Timer();
+            statusTimer.Interval = 5000;
+            statusTimer.Tick += delegate { OnStatusTick(); };
+            statusTimer.Start();
         }
         //事件========================================================================================
         private void button_About_Click(object sender, EventArgs e)
@@ -1243,6 +1285,9 @@ namespace WindowsUpdatePause
                     Icon = AntdUI.TType.Warn
                 });
             }
+
+            //【1.0.6】开了自动续期且已经快到期时，启动就顺手续上
+            CheckAutoRenew();
         }
 
         private void button_Set_Click(object sender, EventArgs e)
@@ -1290,11 +1335,393 @@ namespace WindowsUpdatePause
                     Text = string.IsNullOrEmpty(error) ? "请检查是否使用管理员权限运行程序" : error,
                     Icon = AntdUI.TType.Error
                 });
+
+                //【1.0.6】权限不足时不再只丢一句“用管理员运行”，直接引导重新以管理员启动
+                if (!IsAdministrator())
+                {
+                    DialogResult answer = MessageBox.Show(this,
+                        "当前没有管理员权限，写入注册表会失败。\r\n是否立即以管理员身份重新启动本程序？",
+                        Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (answer == DialogResult.Yes && TryRestartElevated())
+                    {
+                        Application.Exit();
+                        return;
+                    }
+                }
             }
 
             RefreshDisplay();
             UpdatePresetHighlight();
             UpdateStatusPanel();
+        }
+
+        //===================================1.0.6 新增：状态刷新 / 自动续期 / 备份还原===================================
+        //统一的通知封装
+        private void ShowTip(bool ok, string title, string text)
+        {
+            AntdUI.Notification.open(new AntdUI.Notification.Config(this, "", "", AntdUI.TType.None, AntdUI.TAlignFrom.TR)
+            {
+                Title = title,
+                Text = text,
+                Icon = ok ? AntdUI.TType.Success : AntdUI.TType.Error
+            });
+        }
+
+        //每 5 秒触发一次：刷新只读状态面板 + 检查是否需要自动续期
+        private void OnStatusTick()
+        {
+            if (this.IsDisposed || !this.Visible) return;
+
+            UpdateStatusPanel();
+            CheckAutoRenew();
+        }
+
+        //自动续期设置文件：%AppData%\WindowsUpdatePause\settings.ini
+        private static string SettingsFilePath()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WindowsUpdatePause");
+            return Path.Combine(dir, "settings.ini");
+        }
+
+        private static bool ReadAutoRenewSetting()
+        {
+            try
+            {
+                string path = SettingsFilePath();
+                if (!File.Exists(path)) return false;
+
+                string[] lines = File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.StartsWith("AutoRenew=", StringComparison.OrdinalIgnoreCase))
+                        return line.Substring("AutoRenew=".Length).Trim() == "1";
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", "读取自动续期设置失败：" + ex.Message);
+            }
+            return false;
+        }
+
+        private static void SaveAutoRenewSetting(bool enabled)
+        {
+            try
+            {
+                string path = SettingsFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                File.WriteAllText(path, "AutoRenew=" + (enabled ? "1" : "0") + "\r\n", new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", "保存自动续期设置失败：" + ex.Message);
+            }
+        }
+
+        private void checkBox_AutoRenew_CheckedChanged(object sender, AntdUI.BoolEventArgs e)
+        {
+            if (syncingUi) return;
+
+            SaveAutoRenewSetting(e.Value);
+            Log("INFO", "自动续期：" + (e.Value ? "已开启" : "已关闭"));
+
+            if (e.Value) CheckAutoRenew();
+        }
+
+        //剩余 ≤7 天时，按“暂停上限”自动再续一次
+        private void CheckAutoRenew()
+        {
+            if (checkBox_AutoRenew == null || !checkBox_AutoRenew.Checked) return;
+            if (!IsAdministrator()) return;
+
+            int? remaining = ReadPauseRemainingDays();
+            if (!remaining.HasValue || remaining.Value > 7)
+            {
+                autoRenewNotified = false;
+                return;
+            }
+            if (autoRenewNotified) return;
+
+            int renewDays = 365;
+            int? maxDays = ReadMaxPauseDays();
+            if (maxDays.HasValue && maxDays.Value > 0 && maxDays.Value <= 3650) renewDays = maxDays.Value;
+
+            string error;
+            if (!TryApplyPause(renewDays, out error))
+            {
+                autoRenewNotified = true;
+                Log("ERROR", "自动续期失败：" + error);
+                ShowTip(false, "自动续期失败", string.IsNullOrEmpty(error) ? "请以管理员身份运行程序" : error);
+                return;
+            }
+
+            autoRenewNotified = true;
+            Log("INFO", "自动续期：原剩余 " + remaining.Value + " 天，已按 " + renewDays + " 天重新暂停");
+
+            syncingUi = true;
+            try
+            {
+                inputNumber_Days.Value = renewDays;
+                datePicker_PauseDate.Value = DateTime.Today.AddDays(renewDays);
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            RefreshDisplay();
+            UpdatePresetHighlight();
+            UpdateStatusPanel();
+
+            ShowTip(true, "已自动续期", string.Format("剩余不足 7 天，已按 {0} 天重新暂停更新", renewDays));
+        }
+
+        //读某个时间戳值的原始字符串（不存在返回 null）
+        private static string ReadRawTimestamp(string valueName)
+        {
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                object value = ReadRegistryValue(baseKey, UpdateSettingsKeyPath, valueName, null);
+                return value == null ? null : Convert.ToString(value);
+            }
+        }
+
+        private const string BackupFileHeader = "WindowsUpdatePauseBackup 1";
+
+        //备份：把本程序会写的那几个值导成文本文件（不导出整棵注册表，避免误覆盖别的设置）
+        private void button_Backup_Click(object sender, EventArgs e)
+        {
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Title = "备份当前暂停设置";
+                dlg.Filter = "暂停设置备份 (*.wupause)|*.wupause|所有文件 (*.*)|*.*";
+                dlg.FileName = "WU-Pause-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".wupause";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                try
+                {
+                    File.WriteAllText(dlg.FileName, BuildBackupText(), new UTF8Encoding(false));
+                    Log("INFO", "已备份暂停设置到 " + dlg.FileName);
+                    ShowTip(true, "备份成功", "已保存到：" + dlg.FileName);
+                }
+                catch (Exception ex)
+                {
+                    Log("ERROR", "备份失败：" + ex.Message);
+                    ShowTip(false, "备份失败", ex.Message);
+                }
+            }
+        }
+
+        //生成备份文件正文（只包含本程序会写的那几个值）
+        private string BuildBackupText()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(BackupFileHeader);
+
+            int? maxDays = ReadMaxPauseDays();
+            sb.AppendLine(MaxPauseDaysValueName + "=" + (maxDays.HasValue ? maxDays.Value.ToString() : ""));
+
+            for (int i = 0; i < PauseStartValueNames.Length; i++)
+            {
+                string raw = ReadRawTimestamp(PauseStartValueNames[i]);
+                sb.AppendLine(PauseStartValueNames[i] + "=" + (raw == null ? "" : raw));
+            }
+            for (int i = 0; i < PauseEndValueNames.Length; i++)
+            {
+                string raw = ReadRawTimestamp(PauseEndValueNames[i]);
+                sb.AppendLine(PauseEndValueNames[i] + "=" + (raw == null ? "" : raw));
+            }
+
+            sb.AppendLine("DriverBlocked=" + (IsDriverUpdateBlocked() ? "1" : "0"));
+
+            return sb.ToString();
+        }
+
+        //还原：只写备份文件里出现的值，逐项回读校验
+        private void button_Restore_Click(object sender, EventArgs e)
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog())
+            {
+                dlg.Title = "选择暂停设置备份";
+                dlg.Filter = "暂停设置备份 (*.wupause)|*.wupause|所有文件 (*.*)|*.*";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string detail;
+                bool allOk = ApplyBackupFile(dlg.FileName, out detail);
+
+                SyncUiFromRegistry();
+
+                Log("INFO", "从备份还原：" + dlg.FileName + "，结果=" + allOk + (allOk ? "" : "：" + detail));
+                ShowTip(allOk, allOk ? "还原成功" : "还原部分失败",
+                    allOk
+                        ? "已按备份文件恢复暂停设置（" + Path.GetFileName(dlg.FileName) + "）"
+                        : detail);
+            }
+        }
+
+        //把备份文件的内容写回注册表；成功返回 true，否则 detail 里给出原因
+        private bool ApplyBackupFile(string path, out string detail)
+        {
+            detail = "";
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            string[] lines;
+            try
+            {
+                lines = File.ReadAllLines(path);
+            }
+            catch (Exception ex)
+            {
+                detail = "读取备份失败：" + ex.Message;
+                return false;
+            }
+
+            if (lines.Length == 0 || lines[0].Trim() != BackupFileHeader)
+            {
+                detail = "这不是本程序生成的备份文件（首行缺少标识）";
+                return false;
+            }
+
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0) continue;
+
+                int idx = line.IndexOf('=');
+                if (idx <= 0) continue;
+
+                map[line.Substring(0, idx).Trim()] = line.Substring(idx + 1).Trim();
+            }
+
+            bool allOk = true;
+            StringBuilder failDetail = new StringBuilder();
+
+            //1. 暂停天数上限
+            string maxText;
+            if (map.TryGetValue(MaxPauseDaysValueName, out maxText))
+            {
+                int maxValue;
+                using (RegistryKey baseKey = OpenLocalMachine64())
+                {
+                    if (maxText.Length == 0)
+                    {
+                        DeleteRegistryValue(baseKey, UpdateSettingsKeyPath, MaxPauseDaysValueName);
+                    }
+                    else if (int.TryParse(maxText, out maxValue))
+                    {
+                        if (!WriteRegistryValue(baseKey, UpdateSettingsKeyPath, MaxPauseDaysValueName, maxValue, RegistryValueKind.DWord))
+                        {
+                            allOk = false;
+                            failDetail.AppendLine("暂停上限写入失败");
+                        }
+                    }
+                }
+            }
+
+            //2. 六个时间戳：备份里为空表示删除（回到“未暂停”）
+            List<string> timestampNames = new List<string>();
+            timestampNames.AddRange(PauseStartValueNames);
+            timestampNames.AddRange(PauseEndValueNames);
+
+            using (RegistryKey baseKey = OpenLocalMachine64())
+            {
+                for (int i = 0; i < timestampNames.Count; i++)
+                {
+                    string name = timestampNames[i];
+                    string value;
+                    if (!map.TryGetValue(name, out value)) continue;
+
+                    if (value.Length == 0)
+                    {
+                        DeleteRegistryValue(baseKey, UpdateSettingsKeyPath, name);
+                        continue;
+                    }
+
+                    if (!WriteRegistryValue(baseKey, UpdateSettingsKeyPath, name, value, RegistryValueKind.String))
+                    {
+                        allOk = false;
+                        failDetail.AppendLine(name + " 写入失败");
+                        continue;
+                    }
+
+                    string readBack = ReadRawTimestamp(name);
+                    if (!string.Equals(readBack, value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        allOk = false;
+                        failDetail.AppendLine(name + " 回读不一致");
+                    }
+                }
+            }
+
+            //3. 驱动更新策略
+            string driverText;
+            if (map.TryGetValue("DriverBlocked", out driverText))
+            {
+                string driverError;
+                if (!TrySetDriverUpdateBlocked(driverText == "1", out driverError))
+                {
+                    allOk = false;
+                    failDetail.AppendLine("驱动策略：" + driverError);
+                }
+            }
+
+            detail = failDetail.ToString();
+            return allOk;
+        }
+
+        //把界面上的天数/日期/开关/自动续期，统一按注册表真实状态重新对齐
+        private void SyncUiFromRegistry()
+        {
+            int days = 365;
+            int? remaining = ReadPauseRemainingDays();
+            if (remaining.HasValue && remaining.Value > 0)
+            {
+                days = remaining.Value > 3650 ? 3650 : remaining.Value;
+            }
+            else
+            {
+                int? maxDays = ReadMaxPauseDays();
+                if (maxDays.HasValue && maxDays.Value > 0 && maxDays.Value <= 3650) days = maxDays.Value;
+            }
+
+            syncingUi = true;
+            try
+            {
+                inputNumber_Days.Value = days;
+                datePicker_PauseDate.Value = DateTime.Today.AddDays(days > 3650 ? 3650 : days);
+                switch_Driver.Checked = IsDriverUpdateBlocked();
+                checkBox_AutoRenew.Checked = ReadAutoRenewSetting();
+            }
+            finally
+            {
+                syncingUi = false;
+            }
+
+            RefreshDisplay();
+            UpdatePresetHighlight();
+            UpdateStatusPanel();
+        }
+
+        //以管理员身份重新启动自己（仅在确认缺少权限时调用）
+        public static bool TryRestartElevated()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = Application.ExecutablePath;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("ERROR", "提权启动失败：" + ex.Message);
+                return false;
+            }
         }
     }
 }
