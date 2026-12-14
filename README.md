@@ -1,5 +1,7 @@
 # WindowsUpdatePause(Windows更新暂停器)
 ## 介绍
+<img width="431" height="409" alt="ScreenShot_2026-12-14_113154_423" src="https://github.com/user-attachments/assets/092575c2-df78-4151-994b-a6fdb838f303" />
+
 此工具可以快速修改Windows更新的最大暂停时间。不用再打开一堆文件夹去修改注册表了！
 ## 运作原理
 修改`计算机\HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings`目录下的`FlightSettingsMaxPauseDays`文件
